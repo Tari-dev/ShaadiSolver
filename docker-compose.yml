@@ -1,0 +1,12 @@
+services:
+  mongo:
+    image: mongo:8
+    container_name: shaadi-seating-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - shaadi-mongo-data:/data/db
+
+volumes:
+  shaadi-mongo-data:

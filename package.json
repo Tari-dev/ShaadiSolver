@@ -1,0 +1,24 @@
+{
+  "name": "shaadi-seating-solver",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Wedding seating planner with an explainable constraint solver, manual overrides and late-RSVP repair.",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c magenta,cyan \"npm run dev --workspace server\" \"npm run dev --workspace client\"",
+    "build": "npm run build --workspace client",
+    "test": "npm test --workspace server",
+    "seed": "npm run seed --workspace server",
+    "setup": "npm install && npm run seed",
+    "start": "npm run start --workspace server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
