@@ -1,12 +1,21 @@
 services:
-  mongo:
-    image: mongo:8
-    container_name: shaadi-seating-mongo
+  postgres:
+    image: postgres:17
+    container_name: shaadi-seating-postgres
     restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: shaadi_seating
     ports:
-      - "27017:27017"
+      - "5433:5432"
     volumes:
-      - shaadi-mongo-data:/data/db
+      - shaadi-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shaadi_seating"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
-  shaadi-mongo-data:
+  shaadi-postgres-data:

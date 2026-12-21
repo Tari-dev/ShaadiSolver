@@ -1,9 +1,11 @@
 node_modules/
-client/dist/
-server/.env
+.next/
+.amplify/
+amplify.local.json
+.secrets/
 .env
+.env.local
+.env.*.local
 *.log
 .DS_Store
 coverage/
-.mongodb-binaries/
-.mongo-data/
