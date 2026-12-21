@@ -1,24 +1,34 @@
 {
   "name": "shaadi-seating-solver",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Wedding seating planner with an explainable constraint solver, manual overrides and late-RSVP repair.",
-  "workspaces": [
-    "server",
-    "client"
-  ],
+  "type": "module",
+  "description": "Wedding seating planner (Next.js + PostgreSQL on AWS Amplify) with an explainable constraint solver, manual overrides and late-RSVP repair.",
   "scripts": {
-    "dev": "concurrently -n server,client -c magenta,cyan \"npm run dev --workspace server\" \"npm run dev --workspace client\"",
-    "build": "npm run build --workspace client",
-    "test": "npm test --workspace server",
-    "seed": "npm run seed --workspace server",
-    "setup": "npm install && npm run seed",
-    "start": "npm run start --workspace server"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
+    "seed": "node scripts/seed.mjs"
   },
-  "devDependencies": {
-    "concurrently": "^9.1.2"
+  "dependencies": {
+    "@aws-amplifygen3/db-js": "^1.0.0",
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@hookform/resolvers": "^3.10.0",
+    "@tanstack/react-query": "^5.64.1",
+    "axios": "^1.7.9",
+    "csv-parse": "^5.6.0",
+    "lucide-react": "^0.469.0",
+    "next": "16.5.3",
+    "pg": "^8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-hook-form": "^7.54.2",
+    "zod": "^3.24.1"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.9.0"
   }
 }
