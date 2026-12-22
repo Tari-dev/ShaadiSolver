@@ -1,175 +1,183 @@
 # Shaadi Seating Solver
 
-A wedding seating planner that seats 400 guests automatically, explains why each guest sits where they do, and repairs the plan with as few moves as possible when a family RSVPs late.
+A MERN-stack wedding seating planner that seats hundreds of guests automatically, explains every compromise in plain language, lets planners override seats by drag and drop, and repairs the plan with as few moves as possible when a family RSVPs late.
 
-**Stack:** Next.js 16 (App Router, React 19) on AWS Amplify Gen 3, PostgreSQL 17, TanStack Query, react-hook-form + Zod, dnd-kit.
+Hard constraints (capacity in seat units, apart rules, accessible tables, locked guests) are never broken. Soft preferences (warm zones, keeping households together, together rules, table balance) are minimised and each remaining penalty is listed with a reason.
 
 ## Features
 
-- Create events and tables with a capacity, a zone (`warm`, `neutral`, `draughty`) and a wheelchair-accessible flag.
-- Add households and guests (age group, mobility needs) by form or CSV import, with a per-row error report.
-- Add rules: `apart` (hard, the two uncles) and `together` (soft, must sit together).
-- One-click **Solve** returns a plan, a score and a plain-language list of soft rules it could not satisfy.
-- Drag-and-drop manual overrides with live rule checking; locked guests are never moved by the solver.
-- **Late RSVP**: places a new or pending household while moving at most two unlocked households, and highlights who moved.
-- Every screen handles loading, empty and error states.
+- Create events with tables: capacity, zone (`warm`, `neutral`, `draughty`) and an accessible flag.
+- Add households and guests (child/adult/senior, wheelchair/mobility needs) by form or CSV import with a per-row error report.
+- Add `apart` (hard) and `together` (soft) rules between guests.
+- One-click **Solve** returns a plan, a penalty score, and a list of soft rules it could not satisfy.
+- Drag-and-drop manual overrides with live rule checking; rejected hard violations roll back with a toast. Locked guests stay put during solves.
+- **Late RSVP**: places a new or pending household with the fewest possible moves and highlights who moved.
+- Deterministic solving with a seed (same seed + same data = same plan).
 
-Out of scope: payments, email invites, real-time collaboration, a free-form floor-plan editor.
+Out of scope: payments, email invites, real-time collaboration, and a free-form floor-plan editor.
 
-## Quick start (fresh clone)
+## Tech stack
+
+- **Server**: Node.js, Express, Mongoose, Zod, csv-parse. Solver is pure JavaScript with no DB or HTTP imports.
+- **Client**: React + Vite, React Router, TanStack Query, react-hook-form + Zod, dnd-kit, axios, lucide-react.
+- **Database**: MongoDB.
+- **Tests**: Jest (solver unit tests), Supertest + mongodb-memory-server (API integration tests).
+
+## Quick start
+
+Prerequisites: Node 20+, npm, and MongoDB 7/8 (local, Docker, or Atlas).
 
 ```bash
-cp .env.example .env.local
-docker compose up -d          # PostgreSQL 17 on localhost:5433
-npm install
-npm run db:migrate            # applies migrations/*.sql
-npm run seed                  # 400-guest demo event, solved once
-npm run dev                   # http://localhost:3000
+# 1. Optional config - defaults match the Docker Mongo below
+cp server/.env.example server/.env
+
+# 2. Start MongoDB (skip if you already have one running)
+docker compose up -d
+
+# 3. Install dependencies and seed the demo event
+npm run setup
+
+# 4. Start API (:5000) and client (:5173) together
+npm run dev
 ```
 
-If Docker is not available, point `DATABASE_URL` (or `PGHOST`/`PGPORT`/`PGUSER`/`PGDATABASE`) at any PostgreSQL 14+ database instead, then run `npm run db:migrate` and `npm run seed`.
+Open <http://localhost:5173>. The seed creates one event, **Ayesha & Hamza — Winter Shaadi**, with 400 invited guests (~100 households), 36 tables, 4 rules, two pending households and one declined household, and solves it once. The seed prints the direct board URL and is safe to rerun: it replaces only the demo event.
 
-The seed is deterministic: it creates the event `Ayesha & Hamza — Winter Shaadi` with 400 guests, 100 households, 36 tables, apart/together rules, two pending households and one declined household, and solves it with score 32.5 (39 remaining soft violations, all active guests seated).
+If MongoDB is elsewhere, set `MONGODB_URI` in `server/.env` before seeding. The client dev server proxies `/api` to `http://localhost:5000`.
 
-Other commands:
+### Scripts
 
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Next.js dev server (API routes + UI) |
-| `npm run build` / `npm run start` | Production build / server |
-| `npm run db:migrate` | Apply pending `migrations/*.sql` files (tracked in `schema_migrations`) |
-| `npm run seed` | Rebuild and solve the demo event |
-| `npm test` | Solver unit tests and API tests (`node --test`) |
-
-## Environment variables
-
-| Variable | When it is used |
-|---|---|
-| `DATABASE_URL` | Local development, tests or any plain PostgreSQL. |
-| `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | Alternative to `DATABASE_URL` (defaults to a local socket when only `PGDATABASE` is set). |
-| `AMPLIFY_BACKEND_BRANCH_ARN` / `AMPLIFY_BACKEND_URL` | Set automatically by AWS Amplify Gen 3 deployments and by `aws amplifygen3 local run`. When present, the app gets short-lived Postgres credentials from `@aws-amplifygen3/db-js` instead of `DATABASE_URL`. |
+| Command | What it does |
+| --- | --- |
+| `npm run setup` | Install workspace dependencies and seed the demo event |
+| `npm run dev` | Run Express API and Vite dev server concurrently |
+| `npm run seed` | Recreate and solve the demo event |
+| `npm test` | Run solver unit tests and API integration tests |
+| `npm run build` | Production build of the React client |
+| `npm start` | Run the API server only |
 
 ## Architecture
 
+Each request flows **route → validation (Zod) → controller → service → model or solver**. Controllers stay thin; business logic lives in services. The solver is a set of pure functions over plain problem objects, so it can be unit-tested in isolation. `app.js` is split from `server.js` so tests can import the Express app without opening a port.
+
 ```
-src/
-├── app/
-│   ├── api/                    # Next.js route handlers (thin: validate -> service -> JSON)
-│   │   ├── events/route.js
-│   │   ├── events/[id]/route.js
-│   │   ├── events/[id]/tables/route.js
-│   │   ├── events/[id]/guests/route.js
-│   │   ├── events/[id]/guests/import/route.js
-│   │   ├── events/[id]/rules/route.js
-│   │   ├── events/[id]/rules/[ruleId]/route.js
-│   │   ├── events/[id]/solve/route.js
-│   │   ├── events/[id]/rsvp/route.js
-│   │   ├── events/[id]/plan/route.js
-│   │   ├── tables/[id]/route.js
-│   │   ├── guests/[id]/route.js
-│   │   ├── guests/[id]/seat/route.js
-│   │   └── health/route.js
-│   ├── events/[eventId]/      # layout + setup / guests / board pages
-│   ├── layout.jsx, page.jsx, providers.jsx, not-found.jsx, globals.css
-├── components/                 # TableCard, GuestChip, RuleForm, ScoreBadge, RsvpForm, ...
-├── views/                      # EventList, EventSetup, Guests, SeatingBoard
-├── hooks/                      # useEvent, usePlan
-├── api/                        # axios instance + one module per resource
-├── lib/
-│   ├── db.js                   # pg Pool (Amplify connector or DATABASE_URL/PG*)
-│   ├── dtos.js                 # snake_case rows -> API camelCase DTOs
-│   ├── errors.js, http.js      # ApiError, route wrapper, JSON parsing, validation helper
-│   ├── validation.js           # Zod schemas (server)
-│   ├── schemas.js              # matching Zod schemas for browser forms
-│   ├── problemService.js       # load event data -> pure solver problem
-│   ├── services/               # event, table, guest, rule, import, plan services
-│   └── solver/                 # constraints.js, score.js, greedy.js, improve.js, repair.js, index.js
-migrations/                     # SQL schema migrations (applied by Amplify or npm run db:migrate)
-scripts/                        # migrate.mjs, seed.mjs, loadEnv.mjs
-tests/                          # solver.test.mjs, api.test.mjs (node:test)
-amplify.jsonc                   # AWS Amplify Gen 3 app config (Next.js adapter + managed Postgres)
+seating-solver/
+├── server/
+│   ├── src/
+│   │   ├── config/        env vars, Mongo connection
+│   │   ├── models/        Event, Table, Household, Guest, Rule, Plan
+│   │   ├── routes/        one file per resource + index
+│   │   ├── controllers/   thin request/response handlers
+│   │   ├── services/      business logic (planService, importService, ...)
+│   │   ├── solver/        constraints.js, score.js, greedy.js, improve.js, repair.js, index.js
+│   │   ├── middleware/    validate.js, errorHandler.js, notFound.js
+│   │   ├── validation/    Zod schemas per route
+│   │   ├── utils/         ApiError.js, asyncHandler.js
+│   │   ├── seed.js        demo data generator
+│   │   └── app.js, server.js
+│   └── tests/             solver.test.js, api.test.js, helpers.js
+└── client/
+    └── src/
+        ├── api/           axios instance + one module per resource
+        ├── components/    TableCard, GuestChip, RuleForm, ScoreBadge, RsvpForm, UnseatedTray, ...
+        ├── pages/         EventList, EventSetup, Guests, SeatingBoard
+        ├── hooks/         useEvent, usePlan (TanStack Query wrappers)
+        ├── lib/           client-side Zod schemas, formatting, plan helpers
+        ├── styles.css
+        └── App.jsx, main.jsx
 ```
 
-Request flow: route handler -> Zod validation (`lib/http.js`, `lib/validation.js`) -> service (`lib/services/*`) -> PostgreSQL (`lib/db.js`) or pure solver (`lib/solver/*`). The solver has no database or HTTP imports, so it is unit-tested in isolation. `scripts/migrate.mjs` applies migrations in filename order and records them in `schema_migrations`.
+### Data model
 
-### Database schema
+Six collections, all scoped by `eventId`. The current seat lives on the guest (`tableId`), and a `Plan` is a saved snapshot written by each solve or RSVP for history and comparison.
 
-Six tables, all scoped by `event_id` with `on delete cascade`:
+| Collection | Key fields | Notes |
+| --- | --- | --- |
+| `Event` | `name`, `date` | Root of everything else |
+| `Table` | `eventId`, `name`, `capacity`, `zone`, `accessible`, `position {x, y}` | Unique index on `(eventId, name)` |
+| `Household` | `eventId`, `name`, `rsvpStatus` (`pending`/`confirmed`/`declined`), `rsvpAt` | Solver keeps confirmed households together when possible |
+| `Guest` | `eventId`, `householdId`, `name`, `ageGroup`, `needs[]`, `seatUnits`, `tableId`, `locked` | `seatUnits` is derived from needs: 2 for a wheelchair user, else 1; index on `(eventId, tableId)` |
+| `Rule` | `eventId`, `type` (`apart`/`together`), `guestIds[]` | Apart rules are hard; together rules are soft |
+| `Plan` | `eventId`, `assignments[{guestId, tableId}]`, `score`, `violations[]`, `trigger`, `seed`, `createdAt` | Snapshot written by each solve and late-RSVP repair |
 
-| Table | Key columns | Notes |
-|---|---|---|
-| `events` | `id uuid`, `name`, `date` | Root of everything else |
-| `tables` | `event_id`, `name`, `capacity`, `zone`, `accessible`, `position_x`, `position_y` | Unique `(event_id, name)` |
-| `households` | `event_id`, `name`, `rsvp_status`, `rsvp_at` | Unique `(event_id, name)`; solver keeps a household together |
-| `guests` | `event_id`, `household_id`, `name`, `age_group`, `needs text[]`, `seat_units`, `table_id`, `locked` | `seat_units` is 1, or 2 for a wheelchair user, enforced by a check constraint; index on `(event_id, table_id)` |
-| `rules` | `event_id`, `type`, `guest_ids uuid[]` | `apart` is hard, `together` is soft; at least two guests |
-| `plans` | `event_id`, `assignments jsonb`, `score`, `violations jsonb`, `trigger_type`, `seed`, `created_at` | Snapshot written by each Solve / late RSVP |
+Table occupancy is the sum of `seatUnits`, never a head count. That single decision makes wheelchair space fall out of every capacity check. Pending and declined households are excluded from the active problem until they are confirmed.
 
-Table occupancy is the sum of `seat_units`, not a head count, so wheelchair space falls out of the capacity check. RLS is enabled on all six tables with no grants or policies: only server code connects (through the Amplify backend's admin role), so the browser never talks to Postgres directly.
+## API
 
-### API routes
-
-All endpoints return JSON. Errors always have the shape `{ "error": { "code", "message", "details" } }`.
+Base path: `/api`.
 
 | Method and path | Purpose |
-|---|---|
+| --- | --- |
 | `POST /api/events`, `GET /api/events`, `GET /api/events/:id` | Create, list and read events |
 | `POST, GET /api/events/:id/tables`; `PATCH, DELETE /api/tables/:id` | Manage tables |
-| `POST, GET /api/events/:id/guests`; `PATCH, DELETE /api/guests/:id` | Manage guests |
-| `POST /api/events/:id/guests/import` | CSV import (`text/csv` body or `{ "csv": "..." }`) with per-row errors |
-| `POST, GET, DELETE /api/events/:id/rules[/:ruleId]` | Manage rules |
-| `POST /api/events/:id/solve` | Run the solver, save a Plan snapshot, return plan, score and violations |
-| `PATCH /api/guests/:id/seat` | Manual move; returns soft rules the move breaks, rejects hard violations with 422 |
-| `POST /api/events/:id/rsvp` | Confirm a pending household (`householdId`) or add a new late household; returns moved guests |
-| `GET /api/events/:id/plan` | Current plan, score and violations computed from live seats |
-| `GET /api/health` | Health check |
+| `POST, GET /api/events/:id/guests`; `PATCH, DELETE /api/guests/:id` | Manage guests/households via the guest form |
+| `POST /api/events/:id/guests/import` | CSV import with per-row error report |
+| `POST, GET /api/events/:id/rules`; `DELETE /api/events/:id/rules/:ruleId` | Manage rules |
+| `POST /api/events/:id/solve` | Run solver, save a `Plan`, return score and violations |
+| `PATCH /api/guests/:id/seat` | Manual move; returns the plan and any soft rules the move breaks |
+| `POST /api/events/:id/rsvp` | Late RSVP: confirm a pending household or add a new one, return moved guests |
+| `GET /api/events/:id/plan` | Current live plan, score, stats, pending households and violations |
 
-Validation: a Zod schema per route (plus UUID ids). Beyond shape checks: a rule only references guests of the same event, capacity is at least 1, tags are unique per event, and an `apart` rule cannot conflict with a `together` rule on the same pair. Zod errors map to 400, PostgreSQL unique violations to 409, invalid UUIDs to 400, wrong-typed enum/check violations to 400, and anything unknown to 500 with no stack trace in production. Infeasible solve input returns **422** with a reason (for example total seat units exceed total capacity, or a wheelchair guest has no accessible table) and never writes a plan.
+**Validation.** A Zod schema per route runs in the `validate` middleware and attaches parsed data to `req.validated`. Beyond shape checks: ObjectIds must be well-formed, rule guests must belong to the same event, capacity is at least 1, duplicate rules are rejected, and an apart rule cannot conflict with a together rule on the same pair.
+
+**Errors.** One `ApiError(status, code, message, details)` class and one central handler. Every error uses the same shape:
+
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Invalid request data.", "details": [] } }
+```
+
+Zod errors map to `400`, Mongo duplicate keys (`11000`) to `409`, `CastError` to `400`, and unknown errors to `500` without a stack trace. Infeasible seating input returns `422` with a reason - for example total seat units exceed capacity, no accessible table exists for a wheelchair user, or a locked guest cannot stay without breaking a hard rule. A silently invalid plan is never returned.
+
+**CSV format.** Header (case-insensitive): `household,name,ageGroup,needs,rsvpStatus`. `needs` is optional and accepts `wheelchair` or `mobility`, separated by `;` or `|`. `rsvpStatus` defaults to `confirmed`. Valid rows import; bad rows come back with a line number and reason.
+
+```csv
+household,name,ageGroup,needs,rsvpStatus
+The New Khan Family,Ali Khan,adult,,confirmed
+The New Khan Family,Sara Khan,child,,confirmed
+The New Khan Family,Ahmed Khan,senior,wheelchair,confirmed
+```
 
 ## Solver
 
-The solver minimises a penalty score subject to hard constraints; soft constraints add penalty.
+The solver minimises an additive penalty score subject to hard constraints.
 
-**Hard constraints** - never violated: seat units per table <= capacity; guests in an `apart` rule never share a table (unless already seated there by a manual override, in which case moves out are encouraged); wheelchair users only at accessible tables; locked guests stay where they are; a guest created from a `pending`/`declined` household is not seated until confirmed.
+**Hard constraints** (a move breaking any of these is never allowed):
 
-**Soft penalties:**
+- Seat units at a table never exceed its capacity.
+- Guests in an `apart` rule never share a table.
+- Wheelchair users sit only at accessible tables.
+- Locked guests stay where they are.
+- Only guests from confirmed households are seated.
+
+**Soft constraints** (`server/src/solver/score.js`):
 
 | Condition | Penalty |
-|---|---|
+| --- | --- |
 | Senior at a draughty table | 10 per guest |
 | Senior not at a warm table | 3 per guest |
 | Child not at a warm table | 2 per guest |
 | Household split across tables | 8 per extra table |
-| `together` rule broken | 6 per rule |
-| Adult in a warm seat while a senior or child is not | 4 per guest |
-| Table fill imbalance | 1 per seat of deviation from average |
+| Together rule broken | 6 per rule |
+| Adult in a warm seat while a senior or child is not warm | 4 per guest |
+| Table fill imbalance | 1 per seat of deviation from the average |
 
-**Initial solve:** group guests into household units; order by difficulty (wheelchair users, guests in apart rules, seniors, then larger households); greedy placement on the feasible table with the lowest added penalty (split a household only if no table fits it whole); seeded hill climbing proposes moving a unit to another table or swapping two units, rejecting hard violations and keeping only penalty-reducing moves. The RNG is seeded, delta scoring recalculates only affected tables, and the same seed gives the same plan. Remaining soft violations carry plain-language messages.
+**Initial solve** (`solve(problem, { seed, maxIterations })`):
 
-**Late RSVP repair:** first try direct placement on the cheapest feasible table; if added penalty is under the threshold, stop with zero moves. Otherwise search up to two unlocked units to relocate so the household fits (cost = penalty + 5 per moved unit, preferring fewer moves). If nothing is feasible, return 422 with a suggestion (for example add a table) and never reshuffle the room. The response lists `movedGuests` and `relocatedHouseholds` so the UI can highlight them.
+1. Normalise guests into household units; confirmed households only.
+2. Pin locked guests first; fail with a reason if a locked seat breaks a hard constraint.
+3. Order units by difficulty: wheelchair users, guests in apart rules, households with seniors, then larger households.
+4. Greedy placement picks the feasible table with the lowest added penalty. Score-neutral ties prefer warm tables for seniors/children and non-warm tables for adults, so warm seats go to those who need them most. A household is split only when no single table fits it whole.
+5. Local search (seeded hill climbing) proposes moving a household or swapping two households, rejects hard violations, and accepts only strict score improvements. `deltaScore` updates only affected tables/households/rules; the tests verify it equals a full recompute across random move sequences.
+6. Return assignments, total score, and a plain-language reason for each remaining soft violation.
 
-## AWS Amplify deployment
+The same seed and input always produce the same plan. A 400-guest benchmark solves in ~80-90 ms in unit tests; seeding the full demo event including DB writes and snapshot takes ~0.4 s.
 
-`amplify.jsonc` is an AWS Amplify Gen 3 app configuration:
+**Late RSVP repair** (`server/src/solver/repair.js`):
 
-- `deploy.install`: `npm ci`
-- `deploy.build`: `npx @aws-amplifygen3/adapter-nextjs`
-- `deploy.output_directory`: `.amplify`
-- `backend`: active, which provisions the managed PostgreSQL database (PostgreSQL 17) from `migrations/*.sql` on deploy.
-
-Workflow (requires the AWS CLI with the Amplify Gen 3 plugin, per the Amplify Gen 3 docs; run `aws amplifygen3 deploy --help` for environment flags):
-
-```bash
-# Local Amplify stack (Docker): starts Postgres, applies migrations and runs Next.js dev
-aws amplifygen3 local run                     # app at http://localhost:3000
-
-# Deploy to your AWS account (builds with the Next.js adapter, uploads .amplify, applies migrations)
-aws amplifygen3 deploy
-```
-
-Inside an Amplify deployment `AMPLIFY_BACKEND_BRANCH_ARN` is set; `src/lib/db.js` calls `createDatabaseConnector().pgConfig()` from `@aws-amplifygen3/db-js` to get short-lived IAM credentials for the managed Postgres database. Under `aws amplifygen3 local run`, `AMPLIFY_BACKEND_URL` points at the local stack. No database passwords or `.env` files are baked into the build. `src/app/api/health/route.js` is available for uptime checks.
-
-If you deploy the Next.js build to a non-Amplify host instead, any PostgreSQL 14+ database works with `DATABASE_URL`; run `npm run db:migrate` once against it.
+1. Try direct placement of the household on the cheapest feasible table. If the added penalty is below the threshold, stop with zero moves.
+2. Otherwise search one or two unlocked households to relocate so the newcomer fits. Cost = added penalty + 5 per moved unit, so fewer moves win ties.
+3. If nothing is feasible, return `422` with a reason and suggestion and persist nothing. The whole room is never reshuffled.
+4. Return placed guests and moved guests (with from/to tables) so the UI can highlight them for a few seconds.
 
 ## Testing
 
@@ -177,28 +185,23 @@ If you deploy the Next.js build to a non-Amplify host instead, any PostgreSQL 14
 npm test
 ```
 
-- `tests/solver.test.mjs` (25 tests): constraint checker (capacity, apart, accessible table, locked guests); seat units for wheelchair users; apart rule across households; exactly-full table; delta score equals full recompute after random moves; same seed gives same plan; 400-guest solve under 2 seconds with no hard violations; repair fewest-moves and locked-guest behavior; infeasible input reasons.
-- `tests/api.test.mjs` (22 tests): each test file creates a temporary PostgreSQL database, applies `migrations/*.sql`, calls the Next.js route handlers directly, and drops the database afterwards (no external MongoDB or server port needed). Covers happy path, validation error shape, 404/409/422 cases, CSV import errors, manual overrides and locking, table capacity/accessibility guards, and late-RSVP placement (direct, pending confirmation, at most two relocated units, infeasible RSVP leaves seats untouched).
+- **Solver unit tests** (`server/tests/solver.test.js`, 25 tests): hard-constraint checks (capacity, apart, accessible tables, locks), edge cases (wheelchair = 2 seat units, apart across households, exactly full table, split household, locked guest infeasible), delta score equals full recompute over many random moves, seed determinism, local search never worsens greedy, plain-language violations, infeasibility reasons, 400-guest benchmark under two seconds, and repair tests for zero-move placement, single relocation, locked guests, and wheelchair accessibility.
+- **API integration tests** (`server/tests/api.test.js`, 21 tests): event/table/guest/rule CRUD, validation errors in the standard shape, duplicate table `409`, duplicate/conflicting rules, CSV import happy path and per-row/column errors, infeasible solve `422`, solve + plan read, manual seat move hard rejection vs soft warning, lock behaviour, and late RSVP placement with moved guests.
 
-Current result: **47 passing, 0 failing**. `npm run build` passes.
+Current status: **46 tests passing** across both suites; `npm run build` succeeds for the client.
 
-Manual browser checks: drag a guest into a rule violation; add a late RSVP to a nearly full room; import a CSV with a bad row; confirm moved guests are highlighted after an RSVP.
+## Demo walkthrough
+
+1. Run `npm run setup && npm run dev`, open the seeded event's **Board**. The plan is already solved: stat tiles, score badge, table cards coloured by zone, and the "Why this plan scores …" list explain the three unmet together rules and table-balance deviations.
+2. Click **Late RSVP**, choose the existing pending household, and submit. The summary banner lists exactly who was placed and who moved (highlighted in the UI); cost prefers at most two relocated units. Alternatively add a brand-new household.
+3. Drag an unlocked guest onto a table that would exceed capacity or break an apart rule: the move is rejected, the board rolls back, and a toast explains why. Soft breaks are accepted and reported as warnings.
+4. Lock a seated guest, then click **Solve again**: locked guests keep their seats. Changing the seed can give a different equally valid plan.
+5. In **Setup**, add a table or rule (try an apart rule between two guests and a conflicting together rule - the second is rejected with `409`). In **Guests**, expand CSV import, paste a CSV with one bad row, and check the per-row report.
 
 ## Bug log
 
 | Symptom | Cause | Fix |
-|---|---|---|
-| `SyntaxError: Unexpected token '...'` when importing the solver | `src/lib/solver/index.js` used object-spread syntax inside an `export { ... }` list while porting CommonJS to ESM | Replaced with explicit `export { ... }` plus `export * from './constraints.js'` / `'./score.js'` |
-| `DELETE /api/guests/:id` returned 400 when the guest belonged to a rule | `rules.guest_ids` has a `cardinality >= 2` check; updating the array first left a one-guest rule and tripped the constraint | Delete rules that contain the guest and have exactly two guests first, then `array_remove` from rules with three or more |
-| Demo seed score changed between runs (28.11 vs 32.5 vs 35.72) | In a single PostgreSQL transaction `now()` is identical for every row, so ordering fell back to random UUIDs (and solver tie-breaks depend on ids) | Seed inserts explicit increasing `created_at` values and deterministic UUIDs |
-| Table-capacity test got `INACCESSIBLE_TABLE` instead of `CAPACITY_EXCEEDED` | Test table was created non-accessible while a wheelchair guest was being seated; the hard accessibility check correctly runs first | Made the fixture table accessible so the capacity check is exercised |
-| Migrated routes failed with `Cannot find module .../lib/http.js` | Relative import depth inside `src/app/api/**/route.js` was off by one directory | Corrected relative paths to `src/lib` for each route depth |
-
-## Demo script
-
-1. `npm run seed` and open the printed event URL (or pick `Ayesha & Hamza — Winter Shaadi` from the list).
-2. **Seating board**: see one card per table, coloured by zone, seat units used vs capacity, the score badge and the plain-language list of remaining soft violations.
-3. **Setup**: add a warm table or an `apart` rule, then Solve. Violations explain remaining `together` wishes.
-4. **Guests**: add a new household by form or CSV (try `household,name,ageGroup,needs,rsvpStatus` with a deliberately bad `ageGroup` row to see the row-level error report).
-5. **Board**: drag a guest to another table to see optimistic update and rollback with a toast if a hard rule rejects it; lock a seated guest and re-solve to confirm they stay put.
-6. **Late RSVP**: open the RSVP form, either confirm one of the seeded pending households or add a new one; the response highlights moved guests and relocated households for a few seconds. In the seeded room a 5-person newcomer is placed by relocating at most two unlocked households.
+| --- | --- | --- |
+| Late-RSVP relocation scored proposals incorrectly / crashed when evaluating moves | `repair.js` called `deltaScore` without the problem snapshot, so table/guest lookups inside delta scoring were undefined | Pass the normalised problem into every `deltaScore` call; covered by repair unit tests |
+| CSV rows with extra or missing columns were silently truncated/padded and imported as malformed guests | Parser configured with relaxed column counts hid the mismatch per row | Inspect each row's column-count error against the header and report it with a line number; rows are skipped instead of imported |
+| Identical rules listed in a different guest order were not detected, while valid rules with the same guest set could trip a duplicate-key error | Relied on a unique index over the `guestIds` array, where order matters | Compare guest-id sets explicitly in `ruleService` (returning `409 DUPLICATE_RULE` or `RULE_CONFLICT`) and removed the index from the `Rule` model |
